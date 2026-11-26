@@ -22,6 +22,7 @@
   --color-up: #35c88a;
   --color-degraded: #e0a33f;
   --color-down: #ef5a68;
+  --color-affected: #9d8cff;
   --color-paused: #6b7385;
 
   --font-sans: var(--font-sans), ui-sans-serif, system-ui, -apple-system, sans-serif;

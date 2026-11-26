@@ -22,7 +22,12 @@ export default function OverviewPage() {
   const incidents = useAsync(() => api.incidents({ status: "open", limit: 5 }), "open-incidents", POLL_MS);
 
   const summary = dashboard.data;
-  const allGood = summary ? summary.open_incidents === 0 && summary.down === 0 : false;
+  const affectedCount = summary?.affected ?? 0;
+  const allGood = summary
+    ? summary.open_incidents === 0 && summary.down === 0 && affectedCount === 0
+    : false;
+  const onlyAffected =
+    !!summary && summary.open_incidents === 0 && summary.down === 0 && affectedCount > 0;
 
   return (
     <>
@@ -45,20 +50,35 @@ export default function OverviewPage() {
             "mb-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border px-5 py-4",
             allGood
               ? "border-[#1f5241] bg-[#0c1f18]"
-              : "border-[#4a2630] bg-[#1c1014]",
+              : onlyAffected
+                ? "border-[#3d3368] bg-[#17122b]"
+                : "border-[#4a2630] bg-[#1c1014]",
           )}
         >
           <div className="flex items-center gap-3">
             {allGood ? (
               <ShieldCheck className="h-5 w-5 text-[var(--color-up)]" aria-hidden />
             ) : (
-              <AlertTriangle className="h-5 w-5 text-[var(--color-down)]" aria-hidden />
+              <AlertTriangle
+                className="h-5 w-5"
+                style={{ color: onlyAffected ? "var(--color-affected)" : "var(--color-down)" }}
+                aria-hidden
+              />
             )}
             <div>
-              <p className={cn("text-sm font-semibold", allGood ? "text-[var(--color-up)]" : "text-[var(--color-down)]")}>
+              <p
+                className={cn(
+                  "text-sm font-semibold",
+                  allGood && "text-[var(--color-up)]",
+                  !allGood && !onlyAffected && "text-[var(--color-down)]",
+                )}
+                style={onlyAffected ? { color: "var(--color-affected)" } : undefined}
+              >
                 {allGood
                   ? "All systems operational"
-                  : `${summary.open_incidents} active incident${summary.open_incidents === 1 ? "" : "s"}`}
+                  : onlyAffected
+                    ? `${affectedCount} service${affectedCount === 1 ? "" : "s"} affected by upstream outage`
+                    : `${summary.open_incidents} active incident${summary.open_incidents === 1 ? "" : "s"}`}
               </p>
               <p className="mt-0.5 text-xs text-[var(--color-ink-muted)]">
                 {summary.monitors} monitors · {summary.checks_24h.toLocaleString("en-US")} checks in the
@@ -73,6 +93,11 @@ export default function OverviewPage() {
             <span className="flex items-center gap-1.5">
               <StatusDot status="degraded" /> {summary.degraded} degraded
             </span>
+            {affectedCount > 0 ? (
+              <span className="flex items-center gap-1.5">
+                <StatusDot status="affected" /> {affectedCount} affected
+              </span>
+            ) : null}
             <span className="flex items-center gap-1.5">
               <StatusDot status="down" /> {summary.down} down
             </span>

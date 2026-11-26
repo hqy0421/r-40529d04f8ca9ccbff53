@@ -8,6 +8,7 @@ import { useAsync } from "@/hooks/use-async";
 import { PageHeader } from "@/components/dashboard/shell";
 import { ResponseChart, Sparkline } from "@/components/dashboard/charts";
 import { IncidentTimeline } from "@/components/dashboard/incident-timeline";
+import { DependencyEditor } from "@/components/dashboard/dependency-editor";
 import {
   Button,
   Card,
@@ -178,6 +179,15 @@ export default function MonitorDetailPage({ params }: { params: Promise<{ id: st
                       <td className="px-5 py-2 font-mono text-[11px] text-[var(--color-ink-muted)]" title={absoluteTime(check.checked_at)}>
                         {clockTime(check.checked_at)}
                         {check.manual ? <span className="ml-1.5 text-[var(--color-ink-subtle)]">manual</span> : null}
+                        {check.affected ? (
+                          <span
+                            className="ml-1.5 font-sans font-medium"
+                            style={{ color: "var(--color-affected)" }}
+                            title="Correlated with a DOWN necessary upstream; not paged independently."
+                          >
+                            affected
+                          </span>
+                        ) : null}
                       </td>
                       <td className="px-5 py-2">
                         <StatusBadge status={check.outcome === "up" ? "operational" : check.outcome === "degraded" ? "degraded" : "down"} />
@@ -198,23 +208,35 @@ export default function MonitorDetailPage({ params }: { params: Promise<{ id: st
           )}
         </Card>
 
-        <Card className="lg:col-span-2">
-          <CardHeader title="Configuration" />
-          <CardBody className="space-y-2 text-xs">
-            <Row label="Interval">every {detail.interval_seconds}s</Row>
-            <Row label="Timeout">{detail.timeout_seconds}s</Row>
-            <Row label="Expected status">{detail.expected_status}</Row>
-            <Row label="Failure threshold">{detail.failure_threshold} checks</Row>
-            <Row label="Degraded above">{detail.degraded_ms} ms</Row>
-            <Row label="Created">{absoluteTime(detail.created_at)}</Row>
-            <div className="pt-2">
-              <p className="mb-1.5 text-[11px] uppercase tracking-wide text-[var(--color-ink-subtle)]">
-                Recent response times
-              </p>
-              <Sparkline values={detail.sparkline} />
-            </div>
-          </CardBody>
-        </Card>
+        <div className="space-y-4 lg:col-span-2">
+          <Card>
+            <CardHeader title="Configuration" />
+            <CardBody className="space-y-2 text-xs">
+              <Row label="Interval">every {detail.interval_seconds}s</Row>
+              <Row label="Timeout">{detail.timeout_seconds}s</Row>
+              <Row label="Expected status">{detail.expected_status}</Row>
+              <Row label="Failure threshold">{detail.failure_threshold} checks</Row>
+              <Row label="Degraded above">{detail.degraded_ms} ms</Row>
+              <Row label="Created">{absoluteTime(detail.created_at)}</Row>
+              <div className="pt-2">
+                <p className="mb-1.5 text-[11px] uppercase tracking-wide text-[var(--color-ink-subtle)]">
+                  Recent response times
+                </p>
+                <Sparkline values={detail.sparkline} />
+              </div>
+            </CardBody>
+          </Card>
+
+          <Card>
+            <CardHeader
+              title="Upstream dependencies"
+              description="Correlate this monitor's failures with necessary upstreams."
+            />
+            <CardBody>
+              <DependencyEditor monitor={detail} onSaved={() => monitor.reload()} />
+            </CardBody>
+          </Card>
+        </div>
       </div>
 
       <Card className="mt-4">

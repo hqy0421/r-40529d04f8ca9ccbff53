@@ -20,6 +20,22 @@ class IncidentStatus(StrEnum):
     RESOLVED = "resolved"
 
 
+class IncidentKind(StrEnum):
+    """Why an incident exists.
+
+    ``independent`` — this monitor crossed its own threshold while no necessary
+    upstream was DOWN; it pages and stays visible until recovered.
+    ``affected`` — retained for correlated records/serialisation; correlated
+    threshold events are surfaced as monitor/check ``affected`` state rather
+    than duplicate paging incidents.
+    """
+
+    INDEPENDENT = "independent"
+    ROOT_CAUSE = "root_cause"
+    AFFECTED = "affected"
+    CORRELATED = "correlated"
+
+
 class Incident(Base):
     __tablename__ = "incidents"
     __table_args__ = (
@@ -34,6 +50,10 @@ class Incident(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
 
     status: Mapped[str] = mapped_column(String(16), default=IncidentStatus.OPEN)
+    # "independent" for normal threshold incidents. Correlated/affected events
+    # are exposed on monitors and checks; this column lets incident payloads
+    # carry an explicit classification for either model.
+    kind: Mapped[str] = mapped_column(String(16), default=IncidentKind.INDEPENDENT, index=True)
     reason: Mapped[str] = mapped_column(String(255))
     failure_count: Mapped[int] = mapped_column(Integer, default=0)
 
@@ -49,3 +69,11 @@ class Incident(Base):
     notes: Mapped[str | None] = mapped_column(Text, default=None)
 
     monitor: Mapped["Monitor"] = relationship(back_populates="incidents")
+
+    @property
+    def affected(self) -> bool:
+        return str(self.kind) in (IncidentKind.AFFECTED, IncidentKind.CORRELATED)
+
+    @property
+    def correlated(self) -> bool:
+        return self.affected

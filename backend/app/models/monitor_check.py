@@ -39,6 +39,9 @@ class MonitorCheck(Base):
     status_code: Mapped[int | None] = mapped_column(Integer, default=None)
     response_ms: Mapped[int | None] = mapped_column(Integer, default=None)
     error: Mapped[str | None] = mapped_column(String(255), default=None)
+    # True when this failed probe coincides with a necessary upstream being
+    # DOWN: it is recorded as usual, but correlated rather than paged alone.
+    affected: Mapped[bool] = mapped_column(Boolean, default=False)
     # True when a person pressed "Run check now" instead of the scheduler.
     manual: Mapped[bool] = mapped_column(Boolean, default=False)
 
@@ -51,3 +54,8 @@ class MonitorCheck(Base):
     @property
     def ok(self) -> bool:
         return self.outcome in (CheckOutcome.UP, CheckOutcome.DEGRADED)
+
+    @property
+    def correlated(self) -> bool:
+        """Alias for ``affected`` used by the correlation vocabulary."""
+        return bool(self.affected)

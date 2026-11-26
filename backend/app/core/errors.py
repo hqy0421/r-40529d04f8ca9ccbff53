@@ -22,12 +22,14 @@ class APIError(Exception):
         message: str,
         status_code: int = status.HTTP_400_BAD_REQUEST,
         headers: dict[str, str] | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.status_code = status_code
         self.headers = headers or {}
+        self.extra = extra or {}
 
 
 def error_body(code: str, message: str, **extra: Any) -> dict[str, Any]:
@@ -46,7 +48,11 @@ STATUS_CODES = {
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(APIError)
     async def _api_error(_: Request, exc: APIError) -> JSONResponse:
-        return JSONResponse(error_body(exc.code, exc.message), exc.status_code, headers=exc.headers)
+        return JSONResponse(
+            error_body(exc.code, exc.message, **exc.extra),
+            exc.status_code,
+            headers=exc.headers,
+        )
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:

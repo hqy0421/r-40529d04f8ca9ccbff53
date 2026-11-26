@@ -21,6 +21,7 @@ from app.schemas.monitoring import (
     StatusPageOut,
     StatusPageUpdate,
 )
+from app.services import dependencies as dependency_service
 from app.services import uptime as uptime_service
 
 router = APIRouter(prefix="/api", tags=["status pages"])
@@ -143,19 +144,26 @@ def public_status(
     order = {monitor_id: index for index, monitor_id in enumerate(page.monitor_ids)}
     monitors.sort(key=lambda monitor: order.get(monitor.id, 0))
 
-    services = [
-        PublicService(
-            name=monitor.name,
-            status=monitor.status,
-            uptime_24h=uptime_service.uptime(db, monitor.id, "24h")["uptime"],
-            uptime_30d=uptime_service.uptime(db, monitor.id, "30d")["uptime"],
-            last_checked_at=monitor.last_checked_at,
+    services = []
+    for monitor in monitors:
+        correlation = dependency_service.dependency_state(db, monitor)
+        services.append(
+            PublicService(
+                name=monitor.name,
+                status=monitor.status,
+                uptime_24h=uptime_service.uptime(db, monitor.id, "24h")["uptime"],
+                uptime_30d=uptime_service.uptime(db, monitor.id, "30d")["uptime"],
+                last_checked_at=monitor.last_checked_at,
+                affected=bool(correlation["affected"]),
+            )
         )
-        for monitor in monitors
-    ]
 
     if any(service.status == MonitorStatus.DOWN for service in services):
         overall = "major_outage"
+    elif any(service.status == MonitorStatus.AFFECTED for service in services):
+        # Correlated impact: visible degradation, with the root cause carried
+        # by the DOWN upstream service/incident.
+        overall = "degraded"
     elif any(service.status == MonitorStatus.DEGRADED for service in services):
         overall = "degraded"
     elif services and all(
@@ -194,6 +202,8 @@ def public_status(
                 resolved_at=incident.resolved_at,
                 duration_seconds=incident.duration_seconds,
                 timeline=incident.timeline or [],
+                kind=getattr(incident, "kind", "independent") or "independent",
+                affected=bool(getattr(incident, "affected", False)),
             )
             for incident, name in incidents
         ],

@@ -61,6 +61,7 @@ export const STATUS_LABELS: Record<string, string> = {
   operational: "Operational",
   degraded: "Degraded",
   down: "Down",
+  affected: "Affected",
   paused: "Paused",
   pending: "Pending",
 };
@@ -69,6 +70,7 @@ export const STATUS_COLORS: Record<string, string> = {
   operational: "var(--color-up)",
   degraded: "var(--color-degraded)",
   down: "var(--color-down)",
+  affected: "var(--color-affected)",
   paused: "var(--color-paused)",
   pending: "var(--color-ink-subtle)",
 };

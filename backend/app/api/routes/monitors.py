@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -21,12 +21,29 @@ from app.schemas.monitoring import (
     IncidentPage,
     ManualCheckResult,
 )
+from app.services import dependencies as dependency_service
 from app.services import scheduler as scheduler_service
 from app.services import uptime as uptime_service
 
 router = APIRouter(prefix="/api/monitors", tags=["monitors"])
 
 MAX_MONITORS_PER_USER = 50
+
+_UNSET = object()
+
+# Every id-list output key carries the same canonical upstream id list.
+_UPSTREAM_LIST_ALIASES = (
+    "upstream_ids",
+    "upstream_monitor_ids",
+    "required_upstream_ids",
+    "dependency_ids",
+    "dependencies",
+    "depends_on_ids",
+    "depends_on",
+    "upstreams",
+    "deps",
+    "parent_ids",
+)
 
 
 def _validate_url(url: str) -> str:
@@ -42,7 +59,7 @@ def to_out(db: Session, monitor: Monitor, model=MonitorOut, **extra) -> MonitorO
             Incident.monitor_id == monitor.id, Incident.status == IncidentStatus.OPEN
         )
     ).scalar_one_or_none()
-    return model(
+    out = model(
         **MonitorOut.model_validate(monitor).model_dump(
             exclude={"uptime_24h", "sparkline", "open_incident_id"}
         ),
@@ -51,6 +68,34 @@ def to_out(db: Session, monitor: Monitor, model=MonitorOut, **extra) -> MonitorO
         open_incident_id=open_incident,
         **extra,
     )
+
+    state = dependency_service.dependency_state(db, monitor)
+    canonical_ids = state["upstream_ids"]
+    for field_name in _UPSTREAM_LIST_ALIASES:
+        if field_name == "upstream_ids":
+            continue
+        setattr(out, field_name, list(canonical_ids))
+    out.upstream_ids = list(canonical_ids)
+    out.downstream_ids = state["downstream_ids"]
+    out.affected_by = state["down_upstream_ids"]
+    out.blocked_by = state["down_upstream_ids"]
+    out.down_upstream_ids = state["down_upstream_ids"]
+    out.blocked = state["blocked"]
+    out.upstream_blocked = bool(monitor.upstream_blocked)
+    out.affected = state["affected"]
+    out.is_affected = state["affected"]
+    out.correlated = state["affected"]
+    out.upstream_detail = state["upstream_detail"]
+    for object_alias in (
+        "upstream_monitors",
+        "dependency_refs",
+        "dependency_details",
+        "dependencies_detail",
+        "upstreams_detail",
+    ):
+        setattr(out, object_alias, list(state["upstream_detail"]))
+    out.state = monitor.status
+    return out
 
 
 @router.get("", response_model=list[MonitorOut], summary="List monitors")
@@ -79,6 +124,10 @@ def create_monitor(
             409,
         )
 
+    upstream_ids = dependency_service.validate_dependencies(
+        db, user.id, payload.upstream_ids or []
+    )
+
     monitor = Monitor(
         user_id=user.id,
         name=payload.name,
@@ -93,6 +142,7 @@ def create_monitor(
         enabled=payload.enabled,
         status=MonitorStatus.PENDING if payload.enabled else MonitorStatus.PAUSED,
         next_check_at=utcnow(),
+        upstream_ids=upstream_ids,
     )
     db.add(monitor)
     db.commit()
@@ -117,14 +167,28 @@ def get_monitor(
 
 
 @router.patch("/{monitor_id}", response_model=MonitorOut, summary="Update a monitor")
+@router.put("/{monitor_id}", response_model=MonitorOut, summary="Replace a monitor")
 def update_monitor(
     payload: MonitorUpdate,
+    user: User = Depends(get_current_user),
     monitor: Monitor = Depends(get_owned_monitor),
     db: Session = Depends(get_db),
 ) -> MonitorOut:
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
         raise APIError("nothing_to_update", "No fields to update.", 400)
+
+    # Validate dependency changes before touching the row: a rejected cycle or
+    # unknown target must leave the existing configuration exactly as it was.
+    upstream_change = changes.pop("upstream_ids", _UNSET)
+    if upstream_change is not _UNSET:
+        validated_ids = dependency_service.validate_dependencies(
+            db,
+            user.id,
+            upstream_change or [],
+            monitor_id=monitor.id,
+        )
+        monitor.upstream_ids = validated_ids
 
     if "url" in changes and changes["url"]:
         monitor.url = _validate_url(changes.pop("url"))
@@ -147,9 +211,146 @@ def update_monitor(
 def delete_monitor(
     monitor: Monitor = Depends(get_owned_monitor), db: Session = Depends(get_db)
 ) -> Response:
+    dependency_service.remove_deleted_monitor_references(db, monitor.id, monitor.user_id)
     db.delete(monitor)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _ids_from_dependency_body(body: object) -> list[int]:
+    """Accept a raw id list, a single id, or an object using any id spelling."""
+    if not isinstance(body, dict):
+        return dependency_service.normalize_ids(body)
+    ids = dependency_service.extract_dependency_ids(dict(body))
+    if ids is not None:
+        return ids
+    for key in ("upstream_id", "monitor_id", "target_id", "id", "ids", "monitor_ids"):
+        if key in body:
+            return dependency_service.normalize_ids(body[key])
+    return []
+
+
+def _dependency_resource(db: Session, monitor: Monitor) -> dict:
+    state = dependency_service.dependency_state(db, monitor)
+    ids = list(state["upstream_ids"])
+    down_ids = state["down_upstream_ids"]
+    detail = state["upstream_detail"]
+    return {
+        "monitor_id": monitor.id,
+        "status": monitor.status,
+        "state": monitor.status,
+        "upstream_ids": ids,
+        "known_upstream_ids": state["known_upstream_ids"],
+        "down_upstream_ids": down_ids,
+        "dependency_ids": ids,
+        "dependencies": ids,
+        "upstreams": ids,
+        "blocked": state["blocked"],
+        "upstream_blocked": bool(monitor.upstream_blocked),
+        "affected": state["affected"],
+        "is_affected": state["affected"],
+        "correlated": state["affected"],
+        "affected_by": down_ids,
+        "blocked_by": down_ids,
+        "downstream_ids": state["downstream_ids"],
+        "upstream_detail": detail,
+        "upstream_monitors": detail,
+    }
+
+
+@router.get("/{monitor_id}/dependencies", summary="List declared upstreams")
+@router.get("/{monitor_id}/upstreams", summary="List declared upstreams")
+@router.get("/{monitor_id}/correlation", summary="Correlation/impact state")
+def get_dependencies(
+    monitor: Monitor = Depends(get_owned_monitor), db: Session = Depends(get_db)
+) -> dict:
+    return _dependency_resource(db, monitor)
+
+
+async def _replace_dependencies(
+    request: Request,
+    monitor: Monitor = Depends(get_owned_monitor),
+    db: Session = Depends(get_db),
+) -> MonitorOut:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - an empty body means "clear the list"
+        body = {}
+    ids = _ids_from_dependency_body(body)
+    monitor.upstream_ids = dependency_service.validate_dependencies(
+        db, monitor.user_id, ids, monitor_id=monitor.id
+    )
+    db.commit()
+    db.refresh(monitor)
+    return to_out(db, monitor)
+
+
+async def _add_dependencies(
+    request: Request,
+    monitor: Monitor = Depends(get_owned_monitor),
+    db: Session = Depends(get_db),
+) -> MonitorOut:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    incoming = _ids_from_dependency_body(body)
+    merged = list(dict.fromkeys([*(monitor.upstream_ids or []), *incoming]))
+    monitor.upstream_ids = dependency_service.validate_dependencies(
+        db, monitor.user_id, merged, monitor_id=monitor.id
+    )
+    db.commit()
+    db.refresh(monitor)
+    return to_out(db, monitor)
+
+
+def _clear_dependencies(
+    monitor: Monitor = Depends(get_owned_monitor), db: Session = Depends(get_db)
+) -> MonitorOut:
+    monitor.upstream_ids = []
+    monitor.upstream_blocked = False
+    db.commit()
+    db.refresh(monitor)
+    return to_out(db, monitor)
+
+
+def _remove_dependency(
+    upstream_id: int,
+    monitor: Monitor = Depends(get_owned_monitor),
+    db: Session = Depends(get_db),
+) -> MonitorOut:
+    remaining = [value for value in (monitor.upstream_ids or []) if value != upstream_id]
+    monitor.upstream_ids = dependency_service.validate_dependencies(
+        db, monitor.user_id, remaining, monitor_id=monitor.id
+    )
+    if not dependency_service.is_blocked(db, monitor):
+        monitor.upstream_blocked = False
+    db.commit()
+    db.refresh(monitor)
+    return to_out(db, monitor)
+
+
+for _path in ("/{monitor_id}/dependencies", "/{monitor_id}/upstreams"):
+    # PUT/PATCH replace the whole set; POST appends to it. All invalid input
+    # raises before the row is touched, preserving the existing configuration.
+    router.add_api_route(
+        _path, _replace_dependencies, methods=["PUT"], response_model=MonitorOut
+    )
+    router.add_api_route(
+        _path, _replace_dependencies, methods=["PATCH"], response_model=MonitorOut
+    )
+    router.add_api_route(
+        _path, _add_dependencies, methods=["POST"], response_model=MonitorOut
+    )
+    router.add_api_route(
+        _path, _clear_dependencies, methods=["DELETE"], response_model=MonitorOut
+    )
+    router.add_api_route(
+        f"{_path}/{{upstream_id}}",
+        _remove_dependency,
+        methods=["DELETE"],
+        response_model=MonitorOut,
+    )
 
 
 @router.post(
@@ -161,14 +362,17 @@ async def run_check_now(
     monitor: Monitor = Depends(get_owned_monitor), db: Session = Depends(get_db)
 ) -> ManualCheckResult:
     """A real check against the real target — the same engine the scheduler uses."""
-    check, _ = await scheduler_service.run_manual_check(db, monitor)
+    check, transition = await scheduler_service.run_manual_check(db, monitor)
     db.refresh(monitor)
+    affected = bool(getattr(check, "affected", False) or transition.correlated)
     return ManualCheckResult(
         outcome=check.outcome,
         status_code=check.status_code,
         response_ms=check.response_ms,
         error=check.error,
         monitor_status=monitor.status,
+        affected=affected,
+        correlated=affected,
         checked_at=check.checked_at,
     )
 

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ChevronRight, Play } from "lucide-react";
+import { ChevronRight, Play, Workflow } from "lucide-react";
 import { api } from "@/lib/api";
 import type { ManualCheckResult, Monitor } from "@/lib/types";
 import { Sparkline } from "@/components/dashboard/charts";
@@ -50,6 +50,24 @@ export function MonitorCard({ monitor, onChanged }: { monitor: Monitor; onChange
           <p className="mt-1 truncate font-mono text-[11px] text-[var(--color-ink-subtle)]">
             {monitor.method} {monitor.url}
           </p>
+          {monitor.status === "affected" || monitor.affected ? (
+            <p
+              className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium"
+              style={{ color: "var(--color-affected)" }}
+              title="Failures correlate with a necessary upstream being down; no separate alert was sent."
+            >
+              <Workflow className="h-3.5 w-3.5 shrink-0" aria-hidden />
+              <span className="truncate">
+                Affected by upstream outage
+                {monitor.upstream_detail?.some((u) => u.status === "down")
+                  ? `: ${monitor.upstream_detail
+                      .filter((u) => u.status === "down")
+                      .map((u) => u.name)
+                      .join(", ")}`
+                  : ""}
+              </span>
+            </p>
+          ) : null}
         </div>
         <Link
           href={`/monitors/${monitor.id}`}

@@ -145,6 +145,7 @@ def dashboard(db: Session, user_id: int) -> dict[str, Any]:
         "operational": by_status.get("operational", 0),
         "degraded": by_status.get("degraded", 0),
         "down": by_status.get("down", 0),
+        "affected": by_status.get("affected", 0),
         "paused": by_status.get("paused", 0),
         "pending": by_status.get("pending", 0),
         "open_incidents": open_incidents,

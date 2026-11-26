@@ -8,7 +8,19 @@ export interface User {
   created_at: string;
 }
 
-export type MonitorState = "operational" | "degraded" | "down" | "paused" | "pending";
+export type MonitorState =
+  | "operational"
+  | "degraded"
+  | "down"
+  | "affected"
+  | "paused"
+  | "pending";
+
+export interface UpstreamRef {
+  id: number;
+  name: string;
+  status: MonitorState | string;
+}
 
 export interface Monitor {
   id: number;
@@ -32,6 +44,20 @@ export interface Monitor {
   uptime_24h: number | null;
   sparkline: (number | null)[];
   open_incident_id: number | null;
+  // Upstream dependency correlation (all optional: older API responses may
+  // omit them, and the backend spells the same list several ways).
+  upstream_ids?: number[];
+  dependency_ids?: number[];
+  downstream_ids?: number[];
+  affected?: boolean;
+  is_affected?: boolean;
+  correlated?: boolean;
+  blocked?: boolean;
+  upstream_blocked?: boolean;
+  affected_by?: number[];
+  blocked_by?: number[];
+  down_upstream_ids?: number[];
+  upstream_detail?: UpstreamRef[];
 }
 
 export interface UptimeWindow {
@@ -51,11 +77,13 @@ export interface MonitorDetail extends Monitor {
 export interface Check {
   id: number;
   monitor_id: number;
-  outcome: "up" | "degraded" | "down";
+  outcome: "up" | "degraded" | "down" | string;
   status_code: number | null;
   response_ms: number | null;
   error: string | null;
   manual: boolean;
+  affected?: boolean;
+  correlated?: boolean;
   checked_at: string;
 }
 
@@ -85,6 +113,9 @@ export interface Incident {
   duration_seconds: number | null;
   timeline: TimelineEntry[];
   notes: string | null;
+  kind?: string;
+  affected?: boolean;
+  correlated?: boolean;
 }
 
 export interface IncidentPage {
@@ -100,6 +131,9 @@ export interface ManualCheckResult {
   response_ms: number | null;
   error: string | null;
   monitor_status: MonitorState;
+  status?: MonitorState;
+  affected?: boolean;
+  correlated?: boolean;
   checked_at: string;
 }
 
@@ -137,6 +171,9 @@ export interface PublicStatusPage {
     uptime_24h: number | null;
     uptime_30d: number | null;
     last_checked_at: string | null;
+    affected?: boolean;
+    is_affected?: boolean;
+    correlated?: boolean;
   }[];
   incidents: {
     id: number;
@@ -147,6 +184,8 @@ export interface PublicStatusPage {
     resolved_at: string | null;
     duration_seconds: number | null;
     timeline: TimelineEntry[];
+    kind?: string;
+    affected?: boolean;
   }[];
   updated_at: string;
 }
@@ -156,6 +195,7 @@ export interface Dashboard {
   operational: number;
   degraded: number;
   down: number;
+  affected?: number;
   paused: number;
   pending: number;
   open_incidents: number;

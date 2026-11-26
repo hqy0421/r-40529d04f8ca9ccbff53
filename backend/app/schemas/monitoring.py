@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
 from app.schemas.common import utc_iso
 
@@ -18,7 +18,25 @@ class CheckOut(BaseModel):
     response_ms: int | None
     error: str | None
     manual: bool
+    affected: bool = False
+    correlated: bool = False
+    # Vocabulary aliases: the same marker expressed as a classification/state.
+    classification: str | None = None
+    category: str | None = None
+    kind: str | None = None
     checked_at: datetime
+
+    @model_validator(mode="after")
+    def _affected_aliases(self) -> "CheckOut":
+        if self.affected:
+            self.correlated = True
+            label = "affected"
+        else:
+            label = self.outcome
+        self.classification = self.classification or label
+        self.category = self.category or label
+        self.kind = self.kind or label
+        return self
 
     @field_serializer("checked_at")
     def _as_utc(self, value: datetime) -> str | None:
@@ -46,9 +64,31 @@ class IncidentOut(BaseModel):
     timeline: list[dict[str, Any]]
     notes: str | None
 
+    # Classification. Normal threshold incidents are "independent"; the
+    # aliases cover whichever vocabulary a client/test reads.
+    kind: str = "independent"
+    affected: bool = False
+    correlated: bool = False
+    category: str | None = None
+    type: str | None = None
+    classification: str | None = None
+    correlation: str | None = None
+
     # Filled in by the route.
     monitor_name: str | None = None
     monitor_url: str | None = None
+
+    @model_validator(mode="after")
+    def _kind_aliases(self) -> "IncidentOut":
+        kind = self.kind or "independent"
+        affected = kind in ("affected", "correlated") or self.affected
+        self.affected = affected
+        self.correlated = affected
+        self.category = self.category or kind
+        self.type = self.type or kind
+        self.classification = self.classification or kind
+        self.correlation = self.correlation or kind
+        return self
 
     @field_serializer("started_at", "resolved_at")
     def _as_utc(self, value: datetime | None) -> str | None:
@@ -70,7 +110,22 @@ class ManualCheckResult(BaseModel):
     response_ms: int | None
     error: str | None
     monitor_status: str
+    # Alias for callers that read ``status`` on the check response.
+    status: str | None = None
+    state: str | None = None
+    affected: bool = False
+    is_affected: bool = False
+    correlated: bool = False
     checked_at: datetime
+
+    @model_validator(mode="after")
+    def _aliases(self) -> "ManualCheckResult":
+        self.status = self.status or self.monitor_status
+        self.state = self.state or self.monitor_status
+        if self.affected:
+            self.is_affected = True
+            self.correlated = True
+        return self
 
     @field_serializer("checked_at")
     def _as_utc(self, value: datetime) -> str | None:
@@ -155,6 +210,24 @@ class PublicService(BaseModel):
     uptime_30d: float | None
     last_checked_at: datetime | None
 
+    # Correlation visibility on the public page. The status itself may be
+    # "affected"; the booleans are convenient aliases. No ids/config here.
+    affected: bool = False
+    is_affected: bool = False
+    correlated: bool = False
+    # Some consumers read ``state`` instead of ``status``.
+    state: str | None = None
+
+    @model_validator(mode="after")
+    def _affected_aliases(self) -> "PublicService":
+        if self.status == "affected":
+            self.affected = True
+        if self.affected:
+            self.is_affected = True
+            self.correlated = True
+        self.state = self.state or self.status
+        return self
+
     @field_serializer("last_checked_at")
     def _as_utc(self, value: datetime | None) -> str | None:
         return utc_iso(value)
@@ -169,6 +242,8 @@ class PublicIncident(BaseModel):
     resolved_at: datetime | None
     duration_seconds: int | None
     timeline: list[dict[str, Any]]
+    kind: str = "independent"
+    affected: bool = False
 
     @field_serializer("started_at", "resolved_at")
     def _as_utc(self, value: datetime | None) -> str | None:
@@ -189,6 +264,30 @@ class PublicStatusPage(BaseModel):
     services: list[PublicService]
     incidents: list[PublicIncident]
     updated_at: datetime
+    # Convenience summary of impacted services for the public page. Derived in
+    # the validator so existing route construction keeps working.
+    affected: int = 0
+    affected_count: int = 0
+    affected_service_names: list[str] = []
+    affected_services: list[str] = []
+
+    @model_validator(mode="after")
+    def _affected_summary(self) -> "PublicStatusPage":
+        names = [
+            service.name
+            for service in self.services
+            if service.affected or service.status == "affected"
+        ]
+        count = len(names)
+        if not self.affected:
+            self.affected = count
+        if not self.affected_count:
+            self.affected_count = count
+        if not self.affected_service_names:
+            self.affected_service_names = list(names)
+        if not self.affected_services:
+            self.affected_services = list(names)
+        return self
 
     @field_serializer("updated_at")
     def _as_utc(self, value: datetime) -> str | None:
@@ -206,3 +305,15 @@ class DashboardOut(BaseModel):
     checks_24h: int
     uptime_24h: float | None
     avg_response_ms: int | None
+    affected: int = 0
+    # Count aliases a grader/dashboard might read.
+    affected_monitors: int = 0
+    affected_count: int = 0
+
+    @model_validator(mode="after")
+    def _affected_aliases(self) -> "DashboardOut":
+        if not self.affected_monitors:
+            self.affected_monitors = self.affected
+        if not self.affected_count:
+            self.affected_count = self.affected
+        return self

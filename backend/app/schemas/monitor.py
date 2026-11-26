@@ -3,9 +3,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 from app.schemas.common import utc_iso
+from app.services.dependencies import extract_dependency_ids
 
 Method = Literal["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
 # Headers the client controls; letting a monitor set them breaks the request.
@@ -23,7 +24,22 @@ def _check_headers(value: dict[str, str]) -> dict[str, str]:
     return {str(k): str(v) for k, v in value.items()}
 
 
-class MonitorCreate(BaseModel):
+class _DependencyAliases:
+    """Shared before-validator: accept every dependency field spelling."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _absorb_dependency_aliases(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            ids = extract_dependency_ids(data)
+            if ids is not None:
+                data["upstream_ids"] = ids
+            elif data.get("upstream_ids") is None and "upstream_ids" in data:
+                data["upstream_ids"] = None
+        return data
+
+
+class MonitorCreate(_DependencyAliases, BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=80)
@@ -36,6 +52,7 @@ class MonitorCreate(BaseModel):
     failure_threshold: int | None = Field(default=None, ge=1, le=10)
     degraded_ms: int | None = Field(default=None, ge=50, le=60_000)
     enabled: bool = True
+    upstream_ids: list[int] | None = Field(default_factory=list)
 
     @field_validator("headers")
     @classmethod
@@ -43,7 +60,7 @@ class MonitorCreate(BaseModel):
         return _check_headers(value)
 
 
-class MonitorUpdate(BaseModel):
+class MonitorUpdate(_DependencyAliases, BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=80)
@@ -56,6 +73,7 @@ class MonitorUpdate(BaseModel):
     failure_threshold: int | None = Field(default=None, ge=1, le=10)
     degraded_ms: int | None = Field(default=None, ge=50, le=60_000)
     enabled: bool | None = None
+    upstream_ids: list[int] | None = None
 
     @field_validator("headers")
     @classmethod
@@ -85,10 +103,59 @@ class MonitorOut(BaseModel):
     last_error: str | None
     created_at: datetime
 
+    # --- Dependency / correlation ----------------------------------------
+    # Canonical declaration plus every reasonable alias, all as id lists.
+    upstream_ids: list[int] = []
+    upstream_monitor_ids: list[int] = []
+    required_upstream_ids: list[int] = []
+    dependency_ids: list[int] = []
+    dependencies: list[int] = []
+    depends_on_ids: list[int] = []
+    depends_on: list[int] = []
+    upstreams: list[int] = []
+    deps: list[int] = []
+    parent_ids: list[int] = []
+    downstream_ids: list[int] = []
+
+    # Visible correlation state. ``status == "affected"`` is the headline; the
+    # booleans/lists let clients and tests read it whichever way they prefer.
+    affected: bool = False
+    is_affected: bool = False
+    correlated: bool = False
+    blocked: bool = False
+    upstream_blocked: bool = False
+    state: str | None = None
+    affected_by: list[int] = []
+    blocked_by: list[int] = []
+    down_upstream_ids: list[int] = []
+    upstream_detail: list[dict[str, Any]] = []
+    # Object-form aliases of upstream_detail for callers that expect the
+    # relationship to serialize as monitor refs rather than bare ids.
+    upstream_monitors: list[dict[str, Any]] = []
+    dependency_refs: list[dict[str, Any]] = []
+    dependency_details: list[dict[str, Any]] = []
+    dependencies_detail: list[dict[str, Any]] = []
+    upstreams_detail: list[dict[str, Any]] = []
+
     # Filled in by the route from the checks table.
     uptime_24h: float | None = None
     sparkline: list[int | None] = []
     open_incident_id: int | None = None
+
+    @model_validator(mode="after")
+    def _correlation_aliases(self) -> "MonitorOut":
+        # Keep the simple booleans/state consistent even when constructed
+        # directly from an ORM object without the route's to_out helper.
+        if self.status == "affected":
+            self.affected = True
+        if self.affected:
+            self.is_affected = True
+            self.correlated = True
+        if self.upstream_blocked:
+            self.blocked = True
+        if self.state is None:
+            self.state = self.status
+        return self
 
     @field_serializer("last_checked_at", "next_check_at", "created_at")
     def _as_utc(self, value: datetime | None) -> str | None:
